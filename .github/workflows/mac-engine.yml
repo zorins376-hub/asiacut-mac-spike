@@ -1,0 +1,71 @@
+name: mac-engine
+
+# СПАЙК ДВИЖКА ПОД МАК (владелец 2026-08-28: клиент с M1, «нужно для всех — и M, и Intel»).
+# Собираем PackingSolver (MIT — тот же движок, что наш asiacut_engine.exe) на двух маках
+# и гоняем дымовой раскрой ТЕМИ ЖЕ ключами и CSV-заголовками, какими его зовёт AsiaBridge
+# (PackingSolverEngine: WIDTH,HEIGHT,ORIENTED,COPIES / …TRIM / --objective … --certificate).
+# Артефакты — два бинарника: arm64 (M1/M2/M3) и x86_64 (Intel).
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            arch: arm64
+          - os: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout packingsolver
+        uses: actions/checkout@v4
+        with:
+          repository: fontanf/packingsolver
+          submodules: recursive
+
+      - name: Build (Release)
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel 3
+
+      - name: Find binary
+        id: bin
+        run: |
+          BIN=$(find build -type f -perm -u+x | grep -i guillotine | grep -v '\.o$' | head -1)
+          echo "found: $BIN"
+          file "$BIN"
+          echo "bin=$BIN" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke cut like AsiaBridge does
+        run: |
+          BIN="${{ steps.bin.outputs.bin }}"
+          mkdir -p smoke
+          cat > smoke/items.csv <<CSV
+          WIDTH,HEIGHT,ORIENTED,COPIES
+          600,400,0,5
+          300,200,0,7
+          1200,300,0,2
+          CSV
+          cat > smoke/bins.csv <<CSV
+          WIDTH,HEIGHT,COPIES,LEFT_TRIM,RIGHT_TRIM,BOTTOM_TRIM,TOP_TRIM
+          2800,2070,10,10,10,10,10
+          CSV
+          "$BIN" --items smoke/items.csv --bins smoke/bins.csv \
+                 --objective bin-packing-with-leftovers \
+                 --number-of-stages 3 --cut-type non-exact \
+                 --first-stage-orientation horizontal \
+                 --cut-thickness 4.4 --linear-programming-solver highs \
+                 --certificate smoke/certificate.csv --time-limit 5 --verbosity-level 1
+          echo "── certificate ──"
+          head -20 smoke/certificate.csv
+          test -s smoke/certificate.csv
+
+      - name: Upload engine
+        uses: actions/upload-artifact@v4
+        with:
+          name: asiacut-engine-macos-${{ matrix.arch }}
+          path: ${{ steps.bin.outputs.bin }}
